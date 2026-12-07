@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from .db import connect
+from .exhibit import ExhibitService
 from .loans import LoanService
 from .service import RebindService, ServiceError
 from .viewer import ViewerService
@@ -22,7 +23,7 @@ from .viewer import ViewerService
 DEFAULT_STAFF_TOKEN = "dev-staff-token"
 
 
-def make_handler(service, viewer=None, staff_token=None, loans=None):
+def make_handler(service, viewer=None, staff_token=None, loans=None, exhibit=None):
     if staff_token is None:
         staff_token = os.environ.get("REBIND_STAFF_TOKEN", DEFAULT_STAFF_TOKEN)
 
@@ -125,6 +126,30 @@ def make_handler(service, viewer=None, staff_token=None, loans=None):
                     ("POST", r"^/loan-orders/(\d+)/handovers/([A-Za-z0-9_.:-]+)/void$",
                                                                   self.h_void_handover,      "party"),
                     ("POST", r"^/loan-orders/(\d+)/close$",     self.h_close_loan_order,   "party"),
+                ]
+            if exhibit is not None:
+                # 展陈许可：全部接口沿用工作人员权限（X-Staff-Token）
+                routes += [
+                    ("POST", r"^/books/(\d+)/light-limit$",
+                                                                  self.h_register_light_limit,  "staff"),
+                    ("GET",  r"^/books/(\d+)/light-limit$",
+                                                                  self.h_get_light_limit,        "staff"),
+                    ("GET",  r"^/light-limits$",                 self.h_list_light_limits,      "staff"),
+                    ("POST", r"^/books/(\d+)/light-measurements$",
+                                                                  self.h_register_measurement,   "staff"),
+                    ("GET",  r"^/books/(\d+)/light-measurements$",
+                                                                  self.h_list_measurements,      "staff"),
+                    ("POST", r"^/books/(\d+)/light-measurements/([A-Za-z0-9_.:-]+)/corrections$",
+                                                                  self.h_correct_measurement,    "staff"),
+                    ("POST", r"^/exhibit-applications$",        self.h_create_exhibit_app,      "staff"),
+                    ("GET",  r"^/exhibit-applications$",         self.h_list_exhibit_apps,       "staff"),
+                    ("GET",  r"^/exhibit-applications/(\d+)$",  self.h_get_exhibit_app,         "staff"),
+                    ("POST", r"^/exhibit-applications/(\d+)/cancel$",
+                                                                  self.h_cancel_exhibit_app,     "staff"),
+                    ("POST", r"^/exhibit-applications/(\d+)/issue$",
+                                                                  self.h_issue_exhibit_permit,   "staff"),
+                    ("GET",  r"^/exhibit-permits$",              self.h_list_exhibit_permits,    "staff"),
+                    ("GET",  r"^/exhibit-permits/(\d+)$",       self.h_get_exhibit_permit,      "staff"),
                 ]
             try:
                 for m, pattern, fn, access in routes:
@@ -289,6 +314,49 @@ def make_handler(service, viewer=None, staff_token=None, loans=None):
         def h_close_loan_order(self, order_id, spec):
             return 200, loans.close_order(order_id, self._party_id())
 
+        # ---- 各端点（展陈许可 / 光照滚动窗口） ----
+        def h_register_light_limit(self, book_id, spec):
+            out = exhibit.register_limit(book_id, spec)
+            return (200 if out.get("replayed") else 201), out
+
+        def h_get_light_limit(self, book_id):
+            return 200, exhibit.get_limit(book_id)
+
+        def h_list_light_limits(self):
+            return 200, exhibit.list_limits()
+
+        def h_register_measurement(self, book_id, spec):
+            out = exhibit.register_measurement(book_id, spec)
+            return (200 if out.get("replayed") else 201), out
+
+        def h_list_measurements(self, book_id):
+            return 200, exhibit.list_measurements(book_id)
+
+        def h_correct_measurement(self, book_id, record_id, spec):
+            return 200, exhibit.correct_measurement(book_id, record_id, spec)
+
+        def h_create_exhibit_app(self, spec):
+            return 201, exhibit.create_application(spec)
+
+        def h_list_exhibit_apps(self):
+            return 200, exhibit.list_applications()
+
+        def h_get_exhibit_app(self, app_id):
+            return 200, exhibit.get_application(app_id)
+
+        def h_cancel_exhibit_app(self, app_id, spec):
+            return 200, exhibit.cancel_application(app_id, spec)
+
+        def h_issue_exhibit_permit(self, app_id, spec):
+            out = exhibit.issue_application(app_id, spec)
+            return (200 if out.get("replayed") else 201), out
+
+        def h_list_exhibit_permits(self):
+            return 200, exhibit.list_permits()
+
+        def h_get_exhibit_permit(self, permit_id):
+            return 200, exhibit.get_permit(permit_id)
+
     return Handler
 
 
@@ -304,10 +372,11 @@ def main(argv=None):
     service = RebindService(connect(args.db))
     viewer = ViewerService(service.conn, service.mu)
     loans = LoanService(service.conn, service.mu)
+    exhibit = ExhibitService(service.conn, service.mu)
     service.loans = loans  # 馆内拆出接口据此拦截借展占用
     httpd = ThreadingHTTPServer((args.host, args.port),
                                 make_handler(service, viewer, staff_token=args.staff_token,
-                                             loans=loans))
+                                             loans=loans, exhibit=exhibit))
     token_note = "（默认开发令牌，生产请用 --staff-token 或 REBIND_STAFF_TOKEN 覆盖）" \
         if not args.staff_token and "REBIND_STAFF_TOKEN" not in os.environ else ""
     print(f"listening on http://{args.host}:{args.port}  (db={args.db})  工作人员令牌已启用{token_note}")

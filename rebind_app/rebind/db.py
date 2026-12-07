@@ -258,6 +258,75 @@ CREATE TABLE IF NOT EXISTS loan_order_closures (
     result_json   TEXT NOT NULL,
     created_at    TEXT NOT NULL
 );
+
+-- 展陈许可：每册启用光照功能时登记一个固定正整数上限（单位：勒克斯分钟），
+-- 对任意连续 30 个 24 小时（=43200 个整分钟）的半开滚动窗口生效。
+CREATE TABLE IF NOT EXISTS exhibit_limits (
+    book_id     INTEGER PRIMARY KEY REFERENCES books(id),
+    lux_minutes INTEGER NOT NULL CHECK (lux_minutes > 0),
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+-- 单册实测光照记录：record_id 由馆员给出（同册唯一）；
+-- 区间均为 UTC 整分钟半开区间 [start_min, end_min)，lux 为非负整数勒克斯。
+-- 同册有效记录区间不得重叠（登记/更正时校验，更正失败不改原记录）。
+CREATE TABLE IF NOT EXISTS light_measurements (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id    INTEGER NOT NULL REFERENCES books(id),
+    record_id  TEXT NOT NULL,
+    start_min  INTEGER NOT NULL,
+    end_min    INTEGER NOT NULL,
+    lux        INTEGER NOT NULL CHECK (lux >= 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (book_id, record_id)
+);
+
+-- 实测更正留痕（成功更正才写入；失败的更正不落任何改动）
+CREATE TABLE IF NOT EXISTS light_measurement_corrections (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id        INTEGER NOT NULL REFERENCES books(id),
+    record_id      TEXT NOT NULL,
+    old_json       TEXT NOT NULL,
+    new_json       TEXT NOT NULL,
+    reason         TEXT NOT NULL DEFAULT '',
+    created_at     TEXT NOT NULL
+);
+
+-- 展陈申请：一次申请 = 一个尚未开始的共同展期 + 一组互不重复的已登记限额书册
+-- + 每册一个正整数预计照度。status: pending(排队评估) / cancelled / issued / expired(到点未签发)
+CREATE TABLE IF NOT EXISTS exhibit_applications (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    period_start  INTEGER NOT NULL,
+    period_end    INTEGER NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'pending',
+    note          TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL,
+    cancelled_at  TEXT,
+    cancel_reason TEXT NOT NULL DEFAULT '',
+    issued_at     TEXT,
+    permit_id     INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS exhibit_application_books (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    application_id INTEGER NOT NULL REFERENCES exhibit_applications(id) ON DELETE CASCADE,
+    book_id        INTEGER NOT NULL REFERENCES books(id),
+    estimated_lux  INTEGER NOT NULL CHECK (estimated_lux > 0),
+    UNIQUE (application_id, book_id)
+);
+
+-- 已签发展陈许可：与申请一对一；重复签发取回同一许可。
+-- snapshot_json 保存签发同一时点的核算依据（每册限额/预计量/窗口判定）。
+CREATE TABLE IF NOT EXISTS exhibit_permits (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    application_id INTEGER NOT NULL UNIQUE REFERENCES exhibit_applications(id),
+    period_start   INTEGER NOT NULL,
+    period_end     INTEGER NOT NULL,
+    issued_at      TEXT NOT NULL,
+    snapshot_json   TEXT NOT NULL
+);
 """
 
 
