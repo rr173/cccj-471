@@ -121,6 +121,69 @@ CREATE TABLE IF NOT EXISTS corrections (
     detail_json TEXT NOT NULL,
     created_at  TEXT NOT NULL
 );
+
+-- 数字阅览：母图（为已建档的书/折叶/叶面登记的不可替换 RGB PNG）
+CREATE TABLE IF NOT EXISTS masters (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id    INTEGER NOT NULL REFERENCES books(id),
+    object_id  INTEGER NOT NULL,               -- 折叶实物
+    leaf       TEXT NOT NULL,                  -- leaf1 / leaf2
+    side       TEXT NOT NULL,                  -- recto / verso
+    width      INTEGER NOT NULL,
+    height     INTEGER NOT NULL,
+    png        BLOB NOT NULL,                  -- 原始 RGB PNG 字节（不可替换）
+    sha256     TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (object_id, leaf, side)             -- 同一叶面只能登记一次
+);
+
+-- 图版（保存后不可变；rgba=制作时渲染结果，prov=每像素来源(母图id,源偏移)，均 zlib 压缩）
+CREATE TABLE IF NOT EXISTS plates (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id         INTEGER NOT NULL REFERENCES books(id),
+    name            TEXT NOT NULL DEFAULT '',
+    width           INTEGER NOT NULL,
+    height          INTEGER NOT NULL,
+    placements_json TEXT NOT NULL,             -- 规范化后的摆放（裁取/旋转/定位）
+    rgba            BLOB NOT NULL,
+    prov            BLOB NOT NULL,
+    created_at      TEXT NOT NULL
+);
+
+-- 授权事件：id 即全局授权纪元（每次开放/撤回递增，重启后延续）
+CREATE TABLE IF NOT EXISTS rights_events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    master_id  INTEGER NOT NULL REFERENCES masters(id),
+    kind       TEXT NOT NULL,                  -- open / revoke
+    x INTEGER NOT NULL, y INTEGER NOT NULL, w INTEGER NOT NULL, h INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+-- 当前开放区域（每母图一组互不相交的左闭右开矩形）
+CREATE TABLE IF NOT EXISTS rights_open (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    master_id INTEGER NOT NULL REFERENCES masters(id),
+    x INTEGER NOT NULL, y INTEGER NOT NULL, w INTEGER NOT NULL, h INTEGER NOT NULL
+);
+
+-- 发布版本（版号独立、长期可引用；尺寸与发布时授权纪元随发布固定）
+CREATE TABLE IF NOT EXISTS versions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    plate_id   INTEGER NOT NULL REFERENCES plates(id),
+    book_id    INTEGER NOT NULL REFERENCES books(id),
+    epoch      INTEGER NOT NULL,               -- 发布时的授权纪元
+    width      INTEGER NOT NULL,
+    height     INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+-- 发布时各母图开放区域快照（此后只需减去 id>epoch 的撤回事件）
+CREATE TABLE IF NOT EXISTS version_open (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    version_id INTEGER NOT NULL REFERENCES versions(id),
+    master_id  INTEGER NOT NULL,
+    x INTEGER NOT NULL, y INTEGER NOT NULL, w INTEGER NOT NULL, h INTEGER NOT NULL
+);
 """
 
 
