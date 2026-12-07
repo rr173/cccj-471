@@ -1,0 +1,132 @@
+"""SQLite 持久层。"""
+import sqlite3
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS books (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    title       TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'pending',   -- ok / pending(待查)
+    created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS fascicles (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id INTEGER NOT NULL REFERENCES books(id),
+    seq     INTEGER NOT NULL,                      -- 帖的固定次序
+    layers  INTEGER NOT NULL,                      -- 每帖层数 K（读位数 = 4K）
+    UNIQUE (book_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS objects (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id    INTEGER NOT NULL REFERENCES books(id),
+    barcode    TEXT NOT NULL,
+    state      TEXT NOT NULL DEFAULT 'in_place',   -- in_place / out_for_repair / repaired / installed
+    created_at TEXT NOT NULL,
+    UNIQUE (book_id, barcode)
+);
+
+-- 建档时允许的装配顺序：每个 allowed_order 是某帖一种完整的层->实物排布
+CREATE TABLE IF NOT EXISTS allowed_orders (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id     INTEGER NOT NULL REFERENCES books(id),
+    fascicle_id INTEGER NOT NULL REFERENCES fascicles(id)
+);
+
+CREATE TABLE IF NOT EXISTS allowed_order_items (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id  INTEGER NOT NULL REFERENCES allowed_orders(id) ON DELETE CASCADE,
+    layer     INTEGER NOT NULL,
+    object_id INTEGER NOT NULL,
+    UNIQUE (order_id, layer)
+);
+
+-- 证据（原装检查 / 拆帖记录 / 修裱站记录等，各自可信）
+CREATE TABLE IF NOT EXISTS evidence (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id    INTEGER NOT NULL REFERENCES books(id),
+    source     TEXT NOT NULL DEFAULT 'unknown',
+    note       TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS evidence_candidates (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    evidence_id  INTEGER NOT NULL REFERENCES evidence(id) ON DELETE CASCADE,
+    object_id    INTEGER NOT NULL,
+    leaf         TEXT NOT NULL,                  -- leaf1 / leaf2
+    side         TEXT NOT NULL,                  -- recto / verso
+    fascicle_id  INTEGER NOT NULL,
+    position     INTEGER NOT NULL                -- 读位
+);
+
+-- 拆出修裱记录（即回执）
+CREATE TABLE IF NOT EXISTS removals (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id         INTEGER NOT NULL REFERENCES books(id),
+    object_id       INTEGER NOT NULL,
+    fascicle_id     INTEGER NOT NULL,
+    layer           INTEGER NOT NULL,
+    orientation     TEXT NOT NULL,
+    positions_json  TEXT NOT NULL,               -- 拆出位置（读位列表）
+    removed_by      TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    UNIQUE (book_id, idempotency_key)
+);
+
+-- 修裱站完成记录
+CREATE TABLE IF NOT EXISTS repairs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id         INTEGER NOT NULL REFERENCES books(id),
+    object_id       INTEGER NOT NULL,
+    station         TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    UNIQUE (book_id, idempotency_key)
+);
+
+-- 归还位置锁定
+CREATE TABLE IF NOT EXISTS locks (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id         INTEGER NOT NULL REFERENCES books(id),
+    object_id       INTEGER NOT NULL,
+    fascicle_id     INTEGER NOT NULL,
+    layer           INTEGER NOT NULL,
+    orientation     TEXT NOT NULL,
+    binder          TEXT NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'active',  -- active / installed / released
+    released_reason TEXT,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+
+-- 实装记录（实装后不得自动拆掉）
+CREATE TABLE IF NOT EXISTS installations (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id      INTEGER NOT NULL REFERENCES books(id),
+    object_id    INTEGER NOT NULL,
+    fascicle_id  INTEGER NOT NULL,
+    layer        INTEGER NOT NULL,
+    orientation  TEXT NOT NULL,
+    installed_by TEXT NOT NULL,
+    created_at   TEXT NOT NULL
+);
+
+-- 订正/更正日志（同一物合并、补证、证据订正）
+CREATE TABLE IF NOT EXISTS corrections (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id     INTEGER NOT NULL REFERENCES books(id),
+    kind        TEXT NOT NULL,
+    detail_json TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+"""
+
+
+def connect(path):
+    conn = sqlite3.connect(path, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.executescript(SCHEMA)
+    return conn
