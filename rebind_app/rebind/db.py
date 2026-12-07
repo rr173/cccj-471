@@ -184,6 +184,80 @@ CREATE TABLE IF NOT EXISTS version_open (
     master_id  INTEGER NOT NULL,
     x INTEGER NOT NULL, y INTEGER NOT NULL, w INTEGER NOT NULL, h INTEGER NOT NULL
 );
+
+-- 借展：保管方（外馆/押运方/出借馆自身）
+CREATE TABLE IF NOT EXISTS loan_custodians (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+);
+
+-- 借展单：出借馆持有，open=占用中，closed=已结案并释放占用
+CREATE TABLE IF NOT EXISTS loan_orders (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    lender_id    INTEGER NOT NULL REFERENCES loan_custodians(id),
+    status       TEXT NOT NULL DEFAULT 'open',   -- open / closed
+    note         TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    closed_at    TEXT,
+    close_result_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS loan_order_books (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id  INTEGER NOT NULL REFERENCES loan_orders(id),
+    book_id   INTEGER NOT NULL REFERENCES books(id),
+    UNIQUE (order_id, book_id)
+);
+
+CREATE TABLE IF NOT EXISTS loan_order_custodians (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id     INTEGER NOT NULL REFERENCES loan_orders(id),
+    custodian_id INTEGER NOT NULL REFERENCES loan_custodians(id),
+    is_lender    INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (order_id, custodian_id)
+);
+
+-- 交接号：同一号由交出方/接收方各上传一份；单方/内容不符仅留痕，不移交任何书
+CREATE TABLE IF NOT EXISTS loan_handovers (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id    INTEGER NOT NULL REFERENCES loan_orders(id),
+    handover_no TEXT NOT NULL,                     -- 业务交接号（单内唯一）
+    voided      INTEGER NOT NULL DEFAULT 0,
+    void_reason TEXT NOT NULL DEFAULT '',
+    voided_at   TEXT,
+    created_at  TEXT NOT NULL,
+    UNIQUE (order_id, handover_no)
+);
+
+-- 交接号下的单方记录（原样保留，作废也不删除）
+CREATE TABLE IF NOT EXISTS loan_handover_records (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    handover_id   INTEGER NOT NULL REFERENCES loan_handovers(id),
+    uploader_id   INTEGER NOT NULL REFERENCES loan_custodians(id),
+    from_id       INTEGER NOT NULL REFERENCES loan_custodians(id),
+    to_id         INTEGER NOT NULL REFERENCES loan_custodians(id),
+    payload_json  TEXT NOT NULL,                   -- 规范化后的记录内容（清单+前序）
+    created_at    TEXT NOT NULL,
+    UNIQUE (handover_id, uploader_id)              -- 同一方不能用重送改写内容
+);
+
+-- 交接清单明细（每册一行，含该册声明的直接前序：'START' 或另一交接号）
+CREATE TABLE IF NOT EXISTS loan_handover_items (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    handover_id   INTEGER NOT NULL REFERENCES loan_handovers(id),
+    book_id       INTEGER NOT NULL REFERENCES books(id),
+    prev_handover_no TEXT NOT NULL,
+    UNIQUE (handover_id, book_id)
+);
+
+-- 结案快照：保存最终对账结果
+CREATE TABLE IF NOT EXISTS loan_order_closures (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id      INTEGER NOT NULL UNIQUE REFERENCES loan_orders(id),
+    result_json   TEXT NOT NULL,
+    created_at    TEXT NOT NULL
+);
 """
 
 

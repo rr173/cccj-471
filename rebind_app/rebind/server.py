@@ -15,13 +15,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from .db import connect
+from .loans import LoanService
 from .service import RebindService, ServiceError
 from .viewer import ViewerService
 
 DEFAULT_STAFF_TOKEN = "dev-staff-token"
 
 
-def make_handler(service, viewer=None, staff_token=None):
+def make_handler(service, viewer=None, staff_token=None, loans=None):
     if staff_token is None:
         staff_token = os.environ.get("REBIND_STAFF_TOKEN", DEFAULT_STAFF_TOKEN)
 
@@ -57,6 +58,16 @@ def make_handler(service, viewer=None, staff_token=None):
 
         def _is_staff(self):
             return self.headers.get("X-Staff-Token") == staff_token
+
+        def _party_id(self):
+            raw = self.headers.get("X-Party-Id")
+            if raw is None:
+                raise ServiceError(401, "party_id_required",
+                                   "借展接口须带 X-Party-Id 头表明保管方身份")
+            try:
+                return int(raw)
+            except (TypeError, ValueError):
+                raise ServiceError(400, "bad_party_id", "X-Party-Id 须为整数保管方 id")
 
         def log_message(self, fmt, *args):  # 静默访问日志
             pass
@@ -101,6 +112,20 @@ def make_handler(service, viewer=None, staff_token=None):
                     ("GET",  r"^/versions/(\d+)/image\.png$",            self.h_version_image,      "png"),
                     ("GET",  r"^/versions/(\d+)/image$",                 self.h_version_image,      "png"),
                 ]
+            if loans is not None:
+                routes += [
+                    # 借展交接对账：custodian 建档本身不要求身份；其余 party 接口走 X-Party-Id
+                    ("POST", r"^/custodians$",                  self.h_register_custodian, "open"),
+                    ("GET",  r"^/custodians$",                  self.h_list_custodians,    "open"),
+                    ("POST", r"^/loan-orders$",                 self.h_create_loan_order,  "party"),
+                    ("GET",  r"^/loan-orders/(\d+)$",           self.h_get_loan_order,     "party"),
+                    ("GET",  r"^/loan-orders$",                 self.h_list_loan_orders,   "party"),
+                    ("POST", r"^/loan-orders/(\d+)/handovers/([A-Za-z0-9_.:-]+)$",
+                                                                  self.h_upload_handover,    "party"),
+                    ("POST", r"^/loan-orders/(\d+)/handovers/([A-Za-z0-9_.:-]+)/void$",
+                                                                  self.h_void_handover,      "party"),
+                    ("POST", r"^/loan-orders/(\d+)/close$",     self.h_close_loan_order,   "party"),
+                ]
             try:
                 for m, pattern, fn, access in routes:
                     if m != method:
@@ -111,17 +136,22 @@ def make_handler(service, viewer=None, staff_token=None):
                     if access in ("staff", "staff_raw") and not self._is_staff():
                         raise ServiceError(403, "forbidden",
                                            "仅工作人员可用：请发送有效的 X-Staff-Token 头")
-                    ids = [int(g) for g in match.groups()]
+                    if access == "party":
+                        self._party_id()  # 强制携带并校验 X-Party-Id
+                    groups = list(match.groups())
                     if access == "png":
-                        data, headers = fn(*ids)
+                        data, headers = fn(*(int(g) for g in groups))
                         self._send_bytes(200, data, "image/png", headers)
                         return
                     if access == "staff_raw":
-                        status, payload = fn(*ids)
+                        status, payload = fn(*(int(g) for g in groups))
                     elif method == "POST":
-                        status, payload = fn(*ids, self._read_json())
+                        # 借展交接号是字符串，其余 POST 捕获组均为数字 id
+                        args = [g if isinstance(g, str) and not g.isdigit() else int(g)
+                                for g in groups]
+                        status, payload = fn(*args, self._read_json())
                     else:
-                        status, payload = fn(*ids)
+                        status, payload = fn(*(int(g) for g in groups))
                     self._send(status, payload)
                     return
                 self._send(404, {"error": {"code": "not_found",
@@ -233,6 +263,32 @@ def make_handler(service, viewer=None, staff_token=None):
             }
             return data, headers
 
+        # ---- 各端点（借展交接对账） ----
+        def h_register_custodian(self, spec):
+            return 201, loans.register_custodian(spec)
+
+        def h_list_custodians(self):
+            return 200, loans.list_custodians()
+
+        def h_create_loan_order(self, spec):
+            return 201, loans.create_order(spec, self._party_id())
+
+        def h_get_loan_order(self, order_id):
+            return 200, loans.get_order(order_id, self._party_id())
+
+        def h_list_loan_orders(self):
+            return 200, loans.list_orders(self._party_id())
+
+        def h_upload_handover(self, order_id, handover_no, spec):
+            out = loans.upload_handover(order_id, handover_no, spec, self._party_id())
+            return (200 if out.get("replayed") else 201), out
+
+        def h_void_handover(self, order_id, handover_no, spec):
+            return 200, loans.void_handover(order_id, handover_no, spec, self._party_id())
+
+        def h_close_loan_order(self, order_id, spec):
+            return 200, loans.close_order(order_id, self._party_id())
+
     return Handler
 
 
@@ -247,8 +303,11 @@ def main(argv=None):
 
     service = RebindService(connect(args.db))
     viewer = ViewerService(service.conn, service.mu)
+    loans = LoanService(service.conn, service.mu)
+    service.loans = loans  # 馆内拆出接口据此拦截借展占用
     httpd = ThreadingHTTPServer((args.host, args.port),
-                                make_handler(service, viewer, staff_token=args.staff_token))
+                                make_handler(service, viewer, staff_token=args.staff_token,
+                                             loans=loans))
     token_note = "（默认开发令牌，生产请用 --staff-token 或 REBIND_STAFF_TOKEN 覆盖）" \
         if not args.staff_token and "REBIND_STAFF_TOKEN" not in os.environ else ""
     print(f"listening on http://{args.host}:{args.port}  (db={args.db})  工作人员令牌已启用{token_note}")

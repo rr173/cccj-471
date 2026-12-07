@@ -35,6 +35,7 @@ class RebindService:
     def __init__(self, conn):
         self.conn = conn
         self.mu = threading.RLock()
+        self.loans = None  # 由装配层注入 LoanService（借展占用查询）
 
     # ---------------- 基础读取 ----------------
     def _book_row(self, book_id):
@@ -502,6 +503,10 @@ class RebindService:
                 (book_id, key)).fetchone()
             if existing:  # 重复请求取回原回执
                 return self._receipt_view(existing, replayed=True)
+
+            if self.loans is not None and self.loans.is_book_loaned(book_id):
+                raise ServiceError(409, "book_on_loan",
+                                   "该书处于借展占用中，借展期间不能通过馆内拆出接口开始新的拆修")
 
             barcode = spec.get("object")
             obj = self._object_by_barcode(book_id, barcode)
